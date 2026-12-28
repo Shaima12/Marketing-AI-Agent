@@ -1,770 +1,409 @@
 # Marketing Intelligence Platform
-### An Evaluation-Driven Marketing Intelligence Agent Built with LangGraph
 
-A context-aware marketing intelligence platform that combines brand onboarding and data setup in a Next.js application with a separate Python agent. The agent transforms supported marketing questions into structured investigations using stateful orchestration, general marketing handbook retrieval, approved business data, controlled tool execution, and report evaluation.
+Marketing Intelligence Platform is a Next.js and Python application for evidence-backed marketing investigations. It combines Supabase authentication, a brand profile, user-approved PostgreSQL connections, a marketing handbook indexed in Pinecone, and a stateful LangGraph agent.
 
-The Python agent combines an agent workflow with a report-evaluation harness to produce analytical reports grounded in available business evidence. The dashboard assistant now streams the agent's plan, investigation progress, and verified report into saved conversations.
-
----
+The system plans an investigation, retrieves general marketing guidance, runs read-only SQL against selected business tables, collects evidence, verifies a structured report, and saves agent progress and results in conversation history.
 
 ## Table of Contents
 
-- [Overview](#overview)
-- [Key Capabilities](#key-capabilities)
-- [System Architecture](#system-architecture)
-- [LangGraph Orchestration](#langgraph-orchestration)
-- [Loop Engineering](#loop-engineering)
-- [Context Engineering and RAG](#context-engineering-and-rag)
-- [Retrieval Architecture](#retrieval-architecture)
-- [Tool Engineering](#tool-engineering)
-- [Evaluation Harness](#evaluation-harness)
-- [Evaluation Metrics](#evaluation-metrics)
-- [Observability and Tracing](#observability-and-tracing)
-- [Reliability and Failure Handling](#reliability-and-failure-handling)
-- [Security and Data Isolation](#security-and-data-isolation)
+- [Value Proposition](#value-proposition)
+- [Main Features](#main-features)
+- [Architecture](#architecture)
 - [Technology Stack](#technology-stack)
-- [Project Structure](#project-structure)
-- [Installation and Configuration](#installation-and-configuration)
-- [Evaluation Workflow](#evaluation-workflow)
-- [Engineering Decisions](#engineering-decisions)
+- [Repository Structure](#repository-structure)
+- [Installation and Setup](#installation-and-setup)
+- [Environment Variables](#environment-variables)
+- [Running the Project](#running-the-project)
+- [API Routes](#api-routes)
+- [Agent and Data Flow](#agent-and-data-flow)
+- [Evaluation](#evaluation)
+- [Screenshots](#screenshots)
 - [Limitations](#limitations)
 - [Future Improvements](#future-improvements)
-- [References](#references)
 
----
+## Value Proposition
 
-## Overview
+The platform is designed to keep analytical completion separate from text generation:
 
-Marketing teams frequently need to investigate questions involving campaign performance, customer acquisition, retention, customer segmentation, profitability, and marketing strategy.
+- **Brand context:** onboarding stores positioning, audience, voice, market, marketing goals, constraints, and measurement preferences.
+- **Controlled business data:** each user can configure a PostgreSQL connection and select specific tables and columns for agent access.
+- **Evidence-backed analysis:** quantitative findings come from SQL results rather than model-generated numbers.
+- **Managed orchestration:** a LangGraph workflow controls planning, execution, replanning, reporting, verification, salvage, and abort behavior.
+- **Inspectability:** the UI shows plan steps, execution status, findings, evidence references, limitations, and saved conversation state.
 
-Answering these questions requires more than retrieving documents or generating text. It requires combining business knowledge, brand context, analytical evidence, and domain-specific reasoning.
+## Main Features
 
-The Marketing Intelligence Platform addresses this problem through a stateful AI agent that can:
+- Supabase sign-up, sign-in, profile, and brand workspaces.
+- Multi-step brand onboarding.
+- Brand profile and uploaded-document management.
+- Channel selection and connection recording.
+- PostgreSQL schema discovery and selected-table onboarding.
+- Automatic creation of a limited PostgreSQL read role for the agent.
+- Streaming agent chat with saved conversation and message history.
+- LangGraph plan-and-execute workflow with replanning and execution budgets.
+- Marketing handbook retrieval using Jina embeddings, Pinecone search, Reciprocal Rank Fusion, and Jina reranking.
+- Read-only SQL execution with a 200-row result cap and 10-second statement timeout.
+- Structured report verification and optional partial-report salvage.
+- Terminal tracing and optional Langfuse callbacks.
+- Gemini-based report evaluation over 10 reference questions.
 
-1. Interpret a marketing request and determine what analytical work it needs; the current graph has no separate request-classification node.
-2. Identify the knowledge, brand context, and analytical capabilities required.
-3. Retrieve relevant information from multiple knowledge sources.
-4. Construct an investigation plan for complex requests.
-5. Execute analytical operations through controlled tools.
-6. Collect and organize intermediate evidence.
-7. Evaluate execution results and identify missing information.
-8. Continue execution, revise the investigation plan, or finalize the report.
-9. Generate structured analytical reports with supporting evidence and limitations.
-
-**Core engineering principle:** The LLM is responsible for interpretation and reasoning, while deterministic application logic controls execution, validation, and evaluation.
-
-## Key Capabilities
-
-| Capability | Description |
-|---|---|
-| Stateful agent orchestration | LangGraph-based workflow with explicit execution state and conditional transitions |
-| Context engineering | Combines retrieved general marketing knowledge, brand context, and business-data evidence; standalone skills and web research are not implemented |
-| Knowledge retrieval | Retrieves general marketing handbook sections from Pinecone; brand documents are not currently stored in a separate RAG index |
-| Retrieval fusion | Uses Reciprocal Rank Fusion to combine retrieval results |
-| Iterative investigation | Executes analytical steps and evaluates intermediate results |
-| Dynamic replanning | Revises investigation steps when existing evidence is insufficient |
-| Evidence management | Associates collected evidence with individual execution steps |
-| Report validation and evaluation | Runtime report verification checks structure/evidence; a separate Gemini LLM judge evaluates saved reports |
-| LLM observability | Terminal debug output and optional Langfuse instrumentation when configured |
-| Brand-scoped context | The agent loads context for a brand ID; isolation depends on configured application policies and database grants |
-
----
-
-## System Architecture
-
-The application separates the user interface, agent orchestration, retrieval infrastructure, and evaluation infrastructure.
+## Architecture
 
 ```mermaid
 flowchart TD
-    U[User] --> FE[Next.js web application]
-    FE --> AUTH[Supabase Auth and brand profile]
-    FE --> API[Authenticated Next.js chat route]
-    API -->|spawn NDJSON stream| LG[Python LangGraph agent]
-    API -->|save conversations and messages| DBCHAT[Supabase chat tables]
-    FE --> DBSETUP[PostgreSQL connection setup]
-    CLI[Python CLI: brand ID and question] --> LG
-    LG --> GUIDE[Handbook retrieval]
-    GUIDE --> PC[Pinecone]
-    LG --> PLAN[Plan and validate]
-    PLAN --> SELECT[Select next step]
-    SELECT --> EXEC[Execute registered tools]
-    EXEC --> SQL[Guarded read-only PostgreSQL]
-    EXEC --> EVID[Evidence and agent state]
-    EVID --> ROUTE{Continue, replan, report, or stop}
-    ROUTE -->|Continue| SELECT
-    ROUTE -->|Replan| PLAN
-    ROUTE -->|Report| VERIFY[Report verification]
-    VERIFY --> OUT[Structured report, salvage, or abort]
-    LG -. optional tracing .-> LF[Langfuse]
-    HARNESS[Gemini report judge] -. evaluates saved reports .-> OUT
-```
-### Architectural separation
+    User[User] --> Web[Next.js web application]
+    Web --> Auth[Supabase authentication]
+    Web --> Brand[Brand, profile and onboarding data]
+    Web --> ChatAPI[Authenticated chat API]
 
-The platform separates four responsibilities:
+    ChatAPI --> Child[Python chat_stream process]
+    Child --> Graph[LangGraph agent]
 
-**1. Application layer**
-- User interface and request handling.
-- User and brand context.
-- Application-level data access.
+    Graph --> Guide[Marketing handbook retrieval]
+    Guide --> Groq[Groq query rewrites]
+    Guide --> Jina[Jina embeddings and reranker]
+    Guide --> Pinecone[Pinecone handbook index]
 
-**2. Intelligence layer**
-- Request interpretation.
-- Context retrieval.
-- Planning and reasoning.
-- Tool selection and execution.
-- Report generation.
+    Graph --> Plan[Create and validate plan]
+    Plan --> Select[Select next step]
+    Select --> Execute[Execute registered tools]
 
-**3. Knowledge layer**
-- General marketing handbook retrieved from Pinecone.
-- Brand context and approved business data loaded through application/database configuration.
-- Brand-document RAG, standalone procedural skills, and external web research are not implemented in the current agent.
+    Execute --> SQL[Guarded read-only SQL tool]
+    SQL --> SupabaseData[Supabase connection metadata]
+    SQL --> ExternalDB[Approved PostgreSQL tables]
 
-**4. Quality and observability layer**
-- Evaluation datasets.
-- Deterministic validation.
-- LLM-as-a-judge evaluation.
-- Execution traces.
-- Failure analysis.
+    Execute --> Knowledge[Handbook knowledge tool]
+    Execute --> Evidence[Evidence and agent state]
+    Evidence --> Route{Continue, replan, report or abort}
 
----
+    Route -->|Continue| Select
+    Route -->|Replan| Plan
+    Route -->|Report| Verify[Report verification]
+    Verify -->|Accepted| Result[Structured report]
+    Verify -->|Correction| Plan
+    Verify -->|Unrecoverable| Salvage[Partial report or abort]
 
-## LangGraph Orchestration
-
-LangGraph is used as the central orchestration framework because the application requires explicit state management, conditional execution, and iterative workflows.
-
-Rather than implementing the agent as a single prompt followed by an LLM response, the workflow is represented as a graph of specialized processing nodes.
-
-### High-level execution graph
-
-```mermaid
-flowchart TD
-    START([START]) --> GUIDE[Retrieve handbook guidance]
-    GUIDE --> PLAN[Create and validate plan]
-    PLAN --> SELECT[Select next step]
-    SELECT -->|Ready step| EXECUTE[Execute permitted tool]
-    EXECUTE --> SELECT
-    SELECT -->|Plan needs revision| REPLAN[Replan]
-    REPLAN --> SELECT
-    SELECT -->|Ready to report| DECIDE[Submit report]
-    DECIDE --> VERIFY[Verify report]
-    VERIFY -->|Accepted| END([END])
-    VERIFY -->|Correction needed| DECIDE
-    VERIFY -->|Cannot recover| SALVAGE[Salvage partial report]
-    SELECT -->|Cannot continue| ABORT[Abort]
-    SALVAGE --> END
-    ABORT --> END
+    Result --> ChatAPI
+    Salvage --> ChatAPI
+    ChatAPI --> Messages[Saved conversation and messages]
+    Messages --> Web
 ```
 
-### Node responsibilities
+### Agent workflow
+
+The implementation defines these LangGraph nodes:
 
 | Node | Responsibility |
 |---|---|
-| Guide | Retrieves relevant marketing handbook sections |
-| Plan | Creates a structured investigation plan and validates tools and limits |
-| Select step | Chooses a ready step or routes to replan, report, or abort |
-| Execute | Runs registered investigation tools and records evidence |
-| Replan | Revises the plan while preserving results for unchanged completed steps |
-| Decide | Requests the final report through the report-only tool |
-| Verify | Validates report structure, evidence support, and knowledge citations |
-| Salvage | Preserves usable partial findings when a complete report cannot be accepted |
-| Abort | Ends unsuccessful execution with a recorded reason |
-
-
-The graph's routing decisions are explicit and depend on execution state and operation outcomes. The implementation has no separate request-router or evaluate node; step selection, execution, and verification nodes make these decisions.
-
-### Explicit Agent State
-
-The agent maintains structured execution information instead of relying exclusively on conversation messages.
-
-The state tracks information such as:
-
-- Original user question.
-- Selected brand context.
-- Investigation objective.
-- Current investigation plan.
-- Planned and completed steps.
-- Individual step results.
-- Collected evidence references.
-- Tool execution information.
-- Execution errors and rejections.
-- Replanning information.
-- Model and token usage.
-- Investigation completion status.
-- Next action and stop reason.
-- Final report.
-
-This enables the orchestration layer to make decisions using the accumulated execution state.
-
----
-
-## Loop Engineering
-
-One of the central design principles is that complex analytical tasks should be executed through a controlled feedback loop.
-
-A traditional LLM workflow follows:
-
-```text
-Input -> Prompt -> LLM -> Output
-```
-
-This platform uses an iterative execution model:
-
-```text
-Understand
-    |
-Retrieve Context
-    |
-Plan
-    |
-Select Next Step
-    |
-Execute
-    |
-Observe
-    |
-Evaluate / Route
-    |
-Continue / Replan / Finalize
-```
-
-
-### 1. Plan
-
-The planning component translates a business question into an investigation objective and a sequence of analytical operations.
-
-A plan should define:
-
-- Investigation objective.
-- Required analytical steps.
-- Expected outputs.
-- Dependencies between steps.
-- Success criteria.
-- Relevant evidence requirements.
-
-### 2. Execute
-
-The execution controller processes individual steps through the available tool layer.
-
-Each execution should produce a structured result containing its status, output, errors, and associated evidence references.
-
-### 3. Observe
-
-The observation layer updates the execution state with the results of completed operations.
-
-This is important because the next decision must be based on actual execution outcomes rather than assumptions made during planning.
-
-### 4. Evaluate
-
-The graph state and routing logic determine whether:
-
-- The current step succeeded.
-- Required evidence was collected.
-- The investigation plan remains valid.
-- Additional operations are necessary.
-- The report can be finalized.
-
-This routing is distributed across selection, execution, replanning, and verification nodes; there is no standalone evaluation node in the implemented graph.
-
-### 5. Replan
-
-When the investigation encounters missing evidence, incomplete results, or an invalid plan, the workflow can revise its next steps.
-
-Replanning should preserve useful completed work rather than blindly restarting the entire investigation.
-
-### 6. Finalize or Abort
-
-Finalization is allowed only when the workflow satisfies its completion conditions.
-
-A missing report or failed finalization operation must not be represented as a successful analytical response.
-
-### Execution boundaries
-
-The loop is designed around explicit execution limits:
-
-- Maximum step count.
-- Maximum replan count.
-- LLM call and token budgets.
-- Tool execution constraints.
-- Explicit completion conditions.
-- Failure and abort states.
-
-These limits are essential for controlling latency, model cost, and potentially unbounded agent execution.
-
----
-
-## Context Engineering and RAG
-
-The agent uses multiple context sources with different responsibilities. General handbook guidance is retrieved separately from brand context and business-data evidence. The current implementation does not place private brand documents in a separate vector collection.
-
-### Context sources
-
-| Source | Purpose |
-|---|---|
-| Skills | Procedural task guides are a possible extension; no standalone skill directory is implemented |
-| Marketing Knowledge RAG | General marketing handbook retrieval from Pinecone; it supplies guidance, not evidence of brand results |
-| Brand context | Brand profile and connection context loaded for the selected brand; brand-document vector RAG is not implemented |
-| Business database | Approved PostgreSQL data queried through the agent's guarded tools |
-| Web Research | Conditional external web research is not implemented in the current graph |
-| Agent State | Information accumulated during the current investigation |
-
-### Context preparation
-
-The context preparation layer is responsible for selecting and assembling information relevant to the current request.
-
-The objective is not to maximize the amount of retrieved information. It is to provide the agent with the information necessary to make grounded decisions.
-
-For example, a request about declining customer retention may require:
-
-1. Retention analysis procedures.
-2. General marketing knowledge about churn and cohort analysis.
-3. Brand-specific information.
-4. Actual customer and transaction data.
-5. External information only when the investigation requires it.
-
-The different sources must remain distinguishable so general handbook knowledge is not confused with brand-specific evidence. Brand-document retrieval and web research in the examples above are future extensions, not current agent features.
-
----
-
-## Retrieval Architecture
-
-The implemented retrieval infrastructure searches general marketing handbook knowledge. Brand-specific documents are not currently indexed in a separate retrieval system.
-
-### General Marketing Knowledge
-
-**Vector database:** Pinecone
-
-**Index:** `marketing-kb-jina`
-
-**Namespace:** `handbook-md-jina-v5-small`
-
-**Embedding model:** `jina-embeddings-v5-text-small`
-
-**Vector dimension:** 1,024
-
-The implemented pipeline expands the query with Groq, retrieves Pinecone results, groups results by handbook section, combines rankings with Reciprocal Rank Fusion (RRF), reranks candidates with Jina, and fetches complete selected sections. If expansion or reranking fails, the implementation has fallback behavior.
-
-### Brand-Specific Knowledge
-
-The application stores brand profile and database connection context, but the current agent does not retrieve brand documents through Supabase pgvector. Brand-specific evidence is obtained from the configured PostgreSQL business database through approved tools. Keeping general handbook guidance separate from brand data remains an important design boundary.
-
-### Retrieval pipeline
-
-```mermaid
-flowchart TD
-    Q[Search query] --> REWRITE[Original query and Groq rewrites]
-    REWRITE --> EMBED[Jina query embeddings]
-    EMBED --> P[Pinecone search]
-    P --> GROUP[Group ranked chunks by handbook section]
-    GROUP --> RRF[Reciprocal Rank Fusion]
-    RRF --> RERANK[Jina reranking]
-    RERANK --> FULL[Fetch complete selected sections]
-    FULL --> RESULT[Retrieved handbook context]
-```
-
-### Retrieval engineering considerations
-
-The retrieval layer is designed around:
-
-- Separation of knowledge domains.
-- Brand-aware retrieval.
-- Semantic similarity.
-- Rank fusion.
-- Context selection.
-- Retrieval relevance evaluation.
-- Traceability of retrieved information.
-
-Future retrieval improvements should be benchmarked against a fixed dataset rather than introduced solely because a technique is theoretically better.
-
----
-
-## Tool Engineering
-
-The platform separates LLM-driven task interpretation from the deterministic execution of analytical operations.
-
-The LLM determines what investigation is needed. Application code determines how permitted operations are executed.
-
-### Tool execution lifecycle
-
-```text
-Investigation Step
-       |
-Tool Selection
-       |
-Input Validation
-       |
-Execution Controls
-       |
-Tool Invocation
-       |
-Result Normalization
-       |
-Evidence Registration
-       |
-State Update
-```
-
-Important engineering principles include:
-
-- Typed tool input and output contracts.
-- Input validation before execution.
-- Structured tool results.
-- Explicit error propagation.
-- Evidence registration.
-- Execution limits.
-- Controlled database access.
-- Deterministic calculations for quantitative business metrics.
-
-The objective is to prevent the LLM from becoming an unrestricted execution engine.
-
----
-
-## Evaluation Harness
-
-The repository includes a retrieval-evaluation workflow and a separate final-report judge harness. The judge uses Gemini to compare saved reports with question checklists, gold answers, and captured SQL evidence. Runtime report verification is a separate application component; the judge harness is LLM-based and is not a deterministic correctness evaluator.
-
-### Evaluation architecture
-
-```mermaid
-flowchart TD
-    DATA[Evaluation Dataset] --> RUN[Agent Execution]
-    RUN --> REPORT[Generated Analytical Report]
-
-    REPORT --> DET[Runtime Report Verification]
-    REPORT --> JUDGE[Gemini LLM-as-a-Judge]
-
-    DET --> JSON1[Question-Level JSON]
-    JUDGE --> JSON2[Question-Level JSON]
-
-    JSON1 --> AGG[Aggregation]
-    JSON2 --> AGG
-
-    AGG --> METRICS[Final Evaluation Report]
-    METRICS --> ANALYSIS[Failure Analysis and Regression]
-```
-
-### Evaluation dataset
-
-The dataset contains 10 representative marketing questions and their expected analytical behavior, with a checklist for each question and a matching gold answer.
-
-Evaluation cases define elements such as:
-
-- Original business question.
-- Expected analytical findings.
-- Required checks.
-- Expected explanations.
-- Important notes and caveats.
-- Relevant reference sections when they are identified in the case or retrieved from the handbook.
-- Negative or irrelevant reference sections when supplied; these are not required fields in the current 10-question dataset.
-
-This provides a repeatable evaluation basis for comparing agent behavior across changes.
-
-### Question-level evaluation
-
-Each question is evaluated independently.
-
-Its result is saved as a JSON artifact containing the relevant scores, reasoning, and evidence references.
-
-This design makes evaluation results inspectable and prevents a single aggregate score from hiding individual failures.
-
-### Deterministic evaluation
-
-Deterministic evaluation is responsible for explicit checks and measurable requirements.
-
-Examples include:
-
-- Required finding presence.
-- Required analytical check completion.
-- Evidence reference availability.
-- Explicit numerical conditions.
-- Structured output validation.
-
-Where exact numerical correctness matters, the result should be recalculated from the underlying source data rather than delegated to an LLM judge.
-
-### Semantic evaluation
-
-The report-evaluation workflow uses Google Gemini through `google-genai` as an LLM judge. For each question, the judge receives:
-
-- The original business question and its checklist of requirements.
-- The question-specific gold answer and expected analysis dimensions.
-- The agent-generated final report.
-- The SQL evidence captured during the agent run.
-
-The judge checks whether required findings and analytical dimensions appear in the report and whether report claims are supported by the supplied SQL evidence. It saves a score and explanation per question. The checked-in harness does not use DeepEval G-Eval; judge results are estimates, not verified business correctness.
-
----
-
-## Evaluation Metrics
-
-The evaluation framework includes complementary metrics for report completeness and analytical quality. The Gemini judge harness calculates checklist pass rate and analysis coverage. The other dimensions below describe evaluation criteria represented in the question files and judge prompt; they are not separate DeepEval metrics in the current code.
-
-| Metric | Definition |
-|---|---|
-| Expected-story coverage | Percentage of expected analytical findings covered |
-| Rule coverage | Percentage of required checks addressed |
-| Reason coverage | Coverage of required analytical explanations |
-| Note coverage | Coverage of required caveats and qualifications |
-| Analysis coverage | Covered applicable analytical dimensions / all applicable dimensions |
-| Check pass rate | Passed checklist items / total checklist items |
-| LLM judge assessment | Gemini judge assessment of report checklist and applicable analysis dimensions |
-
-### Analysis coverage
-
-Analysis coverage measures the percentage of applicable analytical dimensions addressed by the report.
-
-\[
-\text{Analysis Coverage} =
-\frac{\text{Covered Applicable Dimensions}}
-{\text{All Applicable Dimensions}}
-\times 100
-\]
-
-Non-applicable dimensions are excluded.
-
-### Check pass rate
-
-\[
-\text{Check Pass Rate} =
-\frac{\text{Passed Checks}}
-{\text{Total Checks}}
-\times 100
-\]
-
-The checked-in Gemini judge aggregation uses binary checklist scoring: passed check = 1, failed check = 0, and judge error = 0. Non-applicable analysis dimensions are excluded. This refers to the judge harness, not a standalone deterministic test suite.
-
-### Evaluation artifacts
-
-Individual question-level JSON files preserve:
-
-- Question identifier.
-- Checklist results.
-- Pass/fail status.
-- Evaluation reasons.
-- Evidence references.
-- Analysis dimensions.
-- Consistency issues.
-- LLM-judge evaluation results and explanations.
-
-A separate aggregation stage calculates the final metrics across the evaluated questions.
-
-**Important:** Runtime report verification and judge scores remain separate. Judge scores are subjective signals; use deterministic calculations for exact numerical correctness.
-
----
-
-## Observability and Tracing
-
-The agent provides terminal debug output. Optional Langfuse callbacks provide tracing when Langfuse credentials are configured.
-
-When configured, tracing makes agent behavior inspectable beyond the final generated answer. Terminal debugging is available independently of Langfuse.
-
-### Tracked execution information
-
-- Graph node execution.
-- LLM calls.
-- Tool invocations.
-- SQL operations.
-- Token consumption.
-- Execution state.
-- Step results.
-- Evidence references.
-- Replanning and rejection counters.
-- Completion status.
-- Stop reasons.
-- Errors.
-
-### Debugging workflow
-
-When an execution fails, the trace can be inspected to identify:
-
-1. Which graph node was executing.
-2. What input was provided to the node.
-3. Which tool or model was invoked.
-4. What the operation returned.
-5. How the execution state changed.
-6. Why the controller selected its next action.
-7. Why the workflow completed or aborted.
-
-This makes it possible to diagnose failures at the orchestration, retrieval, model, and tool-execution levels.
-
----
-
-## Reliability and Failure Handling
-
-The system is designed to distinguish successful analytical completion from partial or unsuccessful execution.
-
-Important failure scenarios include:
-
-| Failure scenario | Expected handling |
-|---|---|
-| Empty investigation plan | Reject or replan |
-| Invalid tool arguments | Validation failure |
-| Tool execution error | Structured error result |
-| Missing evidence | Continue or revise the plan |
-| Incomplete investigation | Do not claim successful completion |
-| Missing final report | Enter failure handling |
-| LLM budget exhaustion | Stop execution with an explicit reason |
-| Invalid structured output | Reject or validate before downstream use |
-
-### Example: Finalization failure
-
-A recorded execution trace exposed a situation where the finalization model did not invoke the required `submit_report` operation.
-
-The system detected that no report had been produced and entered its abort path instead of presenting a successful report.
-
-This illustrates an important design principle:
-
-**Successful LLM generation does not necessarily mean successful application execution.**
-
-The application must validate the outcome against its own completion conditions.
-
----
-
-## Security and Data Isolation
-
-The application is designed around a user-to-brand data ownership model.
-
-Brand-specific information must remain isolated from unrelated users and brands. The repository includes brand-scoped context and access-control mechanisms, but deployments must verify policies and grants; isolation should not be assumed from a brand ID alone.
-
-The security architecture should enforce the following boundaries:
-
-- Authenticated user context.
-- Explicit brand ownership.
-- Brand-scoped profile, connection, and business-data access.
-- Database access restrictions.
-- Environment-based secrets management.
-- Least-privilege database credentials.
-- Validated tool inputs.
-- Restricted analytical database operations.
-
-Supabase Row Level Security and database grants should enforce authorization at the data layer rather than relying exclusively on frontend filtering. The agent must not treat a user-supplied brand identifier as proof of authorization.
-
-**Security verification is an essential part of the platform's production-hardening work.** Tenant-isolation claims should be supported by actual RLS policies and negative integration tests.
-
----
+| `guide` | Retrieves relevant marketing handbook sections |
+| `plan` | Creates a structured investigation plan |
+| `select_step` | Chooses the next executable step or routing outcome |
+| `execute` | Runs investigation tools and stores evidence |
+| `replan` | Revises the plan after insufficient or failed work |
+| `decide` | Calls the report-only `submit_report` tool |
+| `verify` | Checks report structure, evidence support, and citation rules |
+| `salvage` | Produces a partial report when the full report cannot be accepted |
+| `abort` | Ends unsuccessful execution with a reason |
 
 ## Technology Stack
 
-| Layer | Technologies |
+| Area | Technology |
 |---|---|
-| Frontend | Next.js, TypeScript |
-| Agent orchestration | Python, LangGraph, LangChain |
-| LLM integration | Google Generative AI via `langchain-google-genai` |
-| Embeddings | Jina Embeddings v5 Text Small |
-| General marketing handbook vector database | Pinecone |
-| Brand data | Supabase profile/connection context and configured PostgreSQL business database; no brand-document pgvector RAG currently |
-| Retrieval | Semantic search, Reciprocal Rank Fusion |
-| Evaluation | Gemini LLM-as-a-judge harness; separate runtime report verification and retrieval evaluation |
-| Observability | Langfuse |
-| Structured validation | Pydantic |
-| Configuration | Environment variables, structured configuration |
+| Web framework | Next.js 16, React 19, TypeScript |
+| Styling | Tailwind CSS 4 |
+| Authentication and application database | Supabase |
+| External business database | PostgreSQL |
+| Agent framework | Python, LangGraph, LangChain tools |
+| Primary model integration | Google Generative AI through `langchain-google-genai` |
+| Handbook retrieval | Jina Embeddings v5, Jina reranker, Pinecone |
+| Query rewriting | Groq OpenAI-compatible API |
+| Validation | Pydantic and Pydantic Settings |
+| Credential protection | AES-GCM credential encryption with a configured 32-byte key |
+| Tracing | Langfuse-compatible callbacks when configured |
+| Evaluation | Gemini LLM judge |
 
----
-
-## Project Structure
-
-The current repository structure is shown below. A second conceptual tree retains the directory architecture from the supplied example and marks each component as implemented or planned.
+## Repository Structure
 
 ```text
-marketing-intelligence-platform/
-+-- src/
-|   +-- app/                    # Next.js routes, pages, layouts, and API handlers
-|   +-- components/             # Shared React UI
-|   +-- lib/                    # Supabase, database, crypto, and MCP helpers
-+-- agent/
-|   +-- graph/                  # Graph, nodes, routing, state, execution control
-|   +-- retrieval/              # Handbook retrieval and retrieval evaluation
-|   +-- tools/                  # Schema, SQL, knowledge, and report tools
-|   +-- security/               # Tenant context, SQL guard, audit helpers
-|   +-- verification/           # Report checks and repair
-|   +-- schemas/                # Plan and report schemas
-|   +-- observability/          # Debugging and optional Langfuse tracing
-|   +-- scripts/                # CLI and development utilities
-|   +-- evals/                  # Agent run and retrieval evaluation artifacts
-|   +-- tests/                  # Unit and integration tests
-+-- marketing_agent_eval_harness/
-|   +-- questions.json
-|   +-- gold_answers.json
-|   +-- judge_question.py
-|   +-- aggregate_results.py
-|   +-- judge_results/
-+-- package.json
-+-- agent/requirements.txt
-+-- README.md
-```
----
-
-### Mapping of the example's conceptual project layout
-
-The following names and responsibilities from the supplied architecture are retained. Planned entries do not exist as directories in the current checkout; their closest implemented files are identified.
-
-```text
-marketing-intelligence-platform/
-+-- frontend/                         # Implemented as src/ (not a separate directory)
-+-- agent/
-|   +-- graph/
-|   |   +-- nodes/                    # Implemented
-|   |   +-- routing.py                # Implemented as a module, not routing/ directory
-|   |   +-- state.py                  # Implemented
-|   |   +-- execution_control.py      # Implemented
-|   +-- retrieval/
-|   |   +-- knowledge.py              # Implemented
-|   |   +-- brand/                    # Planned; no brand-document RAG
-|   |   +-- embeddings/               # Planned; Jina calls are in retrieval.py
-|   |   +-- fusion/                   # Planned; RRF is in retrieval.py
-|   +-- skills/                       # Planned
-|   +-- tools/                        # Implemented
-|   +-- prompts/                      # Implemented in agent/llm/prompts.py
-|   +-- schemas/                      # Implemented
-|   +-- observability/                # Implemented
-+-- evaluation/                       # Implemented across agent/evals/ and marketing_agent_eval_harness/
-|   +-- datasets/                     # questions.json in the harness
-|   +-- goldens/                      # gold_answers.json in the harness
-|   +-- scripts/                      # judge_question.py and aggregate_results.py
-|   +-- results/                      # Saved JSON artifacts in both evaluation locations
-|   +-- metrics/                      # Aggregate calculations in aggregate_results.py
-|   +-- reports/                      # report_judge_eval.json
-+-- tests/                            # Agent tests are under agent/tests/
-+-- docs/                             # Planned; not present
-+-- .env.example                      # Not present; use local env files documented below
-+-- README.md
+.
+├── src/
+│   ├── app/
+│   │   ├── api/assistant/chat/        # Streaming agent API
+│   │   ├── api/data-connections/     # PostgreSQL discovery and role setup
+│   │   ├── dashboard/                # Overview, brand and assistant pages
+│   │   ├── onboarding/               # Brand onboarding flow
+│   │   └── sign-in|sign-up/          # Authentication pages
+│   ├── components/                   # React UI components
+│   └── lib/                          # Supabase, PostgreSQL, crypto and MCP helpers
+├── agent/
+│   ├── graph/                        # LangGraph nodes, state and routing
+│   ├── llm/                          # Model and system prompt configuration
+│   ├── retrieval/                    # Handbook retrieval and retrieval tests
+│   ├── tools/                        # Schema, SQL, knowledge and report tools
+│   ├── data/                         # Brand profile and connection access
+│   ├── security/                     # SQL and context controls
+│   ├── verification/                 # Report verification and repair
+│   ├── observability/                # Debug and Langfuse tracing
+│   ├── scripts/                      # CLI, streaming and diagnostics
+│   ├── schemas/                      # Plan and report models
+│   ├── tests/                        # Agent and integration tests
+│   └── evals/                        # Agent run artifacts
+├── marketing_agent_eval_harness/
+│   ├── questions.json
+│   ├── gold_answers.json
+│   ├── judge_question.py
+│   ├── aggregate_results.py
+│   └── judge_results/
+├── package.json
+└── agent/requirements.txt
 ```
 
-## Installation and Configuration
+## Installation and Setup
 
 ### Prerequisites
 
-- Node.js 20.9 or later and npm for the web application.
-- Python and the framework/provider dependencies required by the agent.
-- Supabase project credentials.
-- Google Generative AI, Pinecone, Jina, and Groq credentials for the agent.
-- A configured PostgreSQL source database for business-data investigations.
-- Gemini API credentials to rerun the report judge.
+- Node.js 20 or later
+- npm
+- Python 3.10 or later
+- A Supabase project
+- A PostgreSQL database for business-data analysis
+- API access for Google Generative AI, Pinecone, Jina, and Groq
+- Gemini API access for rerunning the report judge
 
-Python dependencies are listed in `agent/requirements.txt`, but the checked-in file may not include every package imported by the current runtime. Confirm missing framework/provider packages before setting up a clean environment.
+### 1. Install the web application
 
-### Environment configuration
+```bash
+npm install
+```
 
-Create `.env.local` in the repository root for the web application and `agent/.env` for the Python agent. The required credentials depend on the enabled integrations:
+### 2. Configure environment variables
+
+Create `/.env.local` for Next.js and `/agent/.env` for the Python process. The Python settings module loads `agent/.env` explicitly.
+
+Generate a base64-encoded 32-byte AES key:
+
+```bash
+python -c "import os,base64; print(base64.b64encode(os.urandom(32)).decode())"
+```
+
+### 3. Install Python dependencies
+
+The checked-in `agent/requirements.txt` is a frozen environment export and may not contain every framework package imported by this source. Start with it and install missing framework/provider packages explicitly as needed:
+
+```bash
+python -m venv .venv
+source .venv/bin/activate
+python -m pip install -r agent/requirements.txt
+python -m pip install langgraph langchain-core langchain-google-genai langfuse supabase pg8000 cryptography
+```
+
+On Windows PowerShell, activate the virtual environment with `.venv\Scripts\Activate.ps1`.
+
+## Environment Variables
+
+| Variable | Required | Used by | Purpose |
+|---|---:|---|---|
+| `NEXT_PUBLIC_SUPABASE_URL` | Yes | Next.js and Python | Supabase project URL |
+| `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | Yes | Next.js browser/server clients | Public Supabase client key |
+| `SUPABASE_SECRET_KEY` | Yes | Next.js admin client | Server-side Supabase secret key |
+| `SECRET_SUPABASE_KEY` | Yes | Python agent | Supabase service key |
+| `CREDENTIALS_KEY` | Yes | Next.js and Python | Base64 32-byte AES key used for database credentials |
+| `MODEL` | Yes | Python agent | Google Generative AI model name |
+| `GOOGLE_API_KEY` | Yes | Python agent | Google Generative AI authentication |
+| `JINA_API_KEY` | Yes | Retrieval | Jina embedding and reranking authentication |
+| `GROQ_API_KEY` | Yes | Retrieval | Query-rewrite API authentication |
+| `PINECONE_API_KEY` | Yes | Retrieval | Pinecone authentication |
+| `AGENT_PYTHON_EXECUTABLE` | No | Next.js chat API | Python executable override; defaults to `python` |
+| `LANGFUSE_PUBLIC_KEY` | No | Agent tracing | Langfuse public key |
+| `LANGFUSE_SECRET_KEY` | No | Agent tracing | Langfuse secret key |
+| `LANGFUSE_BASE_URL` | No | Agent tracing | Langfuse host override |
+| `GEMINI_API_KEY` or `GOOGLE_API_KEY` | Evaluation only | Judge harness | Gemini judge authentication |
+
+Example `.env.local`:
 
 ```dotenv
-# Web app (.env.local)
-NEXT_PUBLIC_SUPABASE_URL=
-NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=
-SUPABASE_SECRET_KEY=
-CREDENTIALS_KEY=
-AGENT_PYTHON_EXECUTABLE=
+NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
+NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY=your_publishable_key
+SUPABASE_SECRET_KEY=your_server_secret_key
+CREDENTIALS_KEY=base64_encoded_32_byte_key
+AGENT_PYTHON_EXECUTABLE=python
+```
 
-# Python agent (agent/.env)
-NEXT_PUBLIC_SUPABASE_URL=
-SECRET_SUPABASE_KEY=
-CREDENTIALS_KEY=
-MODEL=
-GOOGLE_API_KEY=
-JINA_API_KEY=
-GROQ_API_KEY=
-PINECONE_API_KEY=
+Example `agent/.env`:
 
-# Optional Langfuse tracing (agent/.env)
+```dotenv
+NEXT_PUBLIC_SUPABASE_URL=https://your-project.supabase.co
+SECRET_SUPABASE_KEY=your_server_secret_key
+CREDENTIALS_KEY=base64_encoded_32_byte_key
+MODEL=your_google_model_name
+GOOGLE_API_KEY=your_google_api_key
+JINA_API_KEY=your_jina_api_key
+GROQ_API_KEY=your_groq_api_key
+PINECONE_API_KEY=your_pinecone_api_key
+
+# Optional
 LANGFUSE_PUBLIC_KEY=
 LANGFUSE_SECRET_KEY=
 LANGFUSE_BASE_URL=
 ```
+
+Never commit real credentials or rotate a key after onboarding if existing encrypted values need to remain readable.
+
+## Running the Project
+
+### Web application
+
+```bash
+npm run dev
+```
+
+Open `http://localhost:3000`.
+
+### Production build
+
+```bash
+npm run build
+npm run start
+```
+
+### CLI agent
+
+Run a question for an existing brand:
+
+```bash
+python agent/scripts/ask.py <brand-id> "<marketing question>"
+```
+
+Additional diagnostics include:
+
+```bash
+python agent/scripts/check_data.py
+python agent/scripts/check_glossary.py
+python agent/scripts/ping_platform.py
+python agent/scripts/latency_test.py
+```
+
+## API Routes
+
+| Method | Route | Authentication | Purpose |
+|---|---|---|---|
+| `GET` | `/api/assistant/chat?conversationId=<id>` | Supabase user | Load messages for an owned conversation |
+| `POST` | `/api/assistant/chat` | Supabase user | Start or continue a chat; streams NDJSON agent events |
+| `POST` | `/api/data-connections` | Supabase user | Test and discover public PostgreSQL tables and save connection metadata |
+| `POST` | `/api/data-connections/finalize` | Supabase user | Validate table/column selection and create the read-only agent role |
+| `POST` | `/api/mcp/test` | None in route code | Test an external PostgreSQL connection and return schema discovery |
+
+The chat POST body is:
+
+```json
+{
+  "message": "Which products should I push next?",
+  "conversationId": "optional-existing-conversation-id"
+}
+```
+
+The route returns an NDJSON stream with events including `started`, `plan`, `working`, `step`, `result`, `done`, and `error`.
+
+## Agent and Data Flow
+
+### Supabase application schema
+
+The application references these Supabase tables:
+
+| Table | Stored data |
+|---|---|
+| `profiles` | User profile and onboarding progress |
+| `brands` | Brand profile and strategy fields |
+| `documents` | Knowledge-file metadata |
+| `brand-documents` | Brand/document associations |
+| `channel_connections` | Channel selections or connection metadata |
+| `data_connections` | PostgreSQL connection metadata and discovery state |
+| `data_connection_secrets` | Encrypted admin and agent credentials |
+| `data_connection_tables` | Approved tables for the agent |
+| `data_connection_columns` | Approved columns and descriptions |
+| `conversations` | Chat conversations |
+| `messages` | User messages and serialized agent-run state |
+
+No migration directory or complete Supabase SQL schema is included in the repository. The deployed Supabase project must provide the tables and authorization policies above.
+
+### Business database behavior
+
+Database discovery is limited to `public` base tables and views. Users select tables and columns during onboarding.
+
+The finalize route creates or resets a PostgreSQL role named from the brand ID, grants only selected columns, sets a 10-second statement timeout, disables connection creation, and enables default read-only transactions. Runtime SQL is additionally guarded to allow only a single `SELECT` or `WITH` statement and to reject semicolon chains and forbidden PostgreSQL system or mutation operations.
+
+Runtime SQL is wrapped in a read-only transaction, limited to 200 rows, and audit entries are written to `audit.log`.
+
+### Handbook retrieval
+
+The implementation uses the Pinecone index `marketing-kb-jina`, namespace `handbook-md-jina-v5-small`, Jina embeddings with 1,024 dimensions, and Jina reranking. Retrieval rewrites the question through Groq, fuses rankings across sections with Reciprocal Rank Fusion, reranks candidates, and fetches complete section text.
+
+## Evaluation
+
+### Report judge
+
+The repository includes a Gemini report judge for 10 reference questions. It reads:
+
+- `marketing_agent_eval_harness/questions.json`
+- `marketing_agent_eval_harness/gold_answers.json`
+- Captured agent reports and SQL evidence
+
+Run the judge:
+
+```bash
+cd marketing_agent_eval_harness
+pip install -U google-genai
+export GEMINI_API_KEY="your_key"
+python judge_question.py all
+python aggregate_results.py
+```
+
+On Windows PowerShell, set the key with `$env:GEMINI_API_KEY="your_key"`.
+
+The scoring distinguishes:
+
+- **Check pass rate:** passed checklist checks divided by 47 total checks.
+- **Analysis coverage:** applicable conclusions, rules, reasons, caveats, and methods covered by reports.
+
+### Checked-in judge results
+
+The repository's checked-in aggregate report contains:
+
+| Metric | Result |
+|---|---:|
+| Questions evaluated | 10 |
+| Check pass rate | 93.62% (44/47) |
+| Analysis coverage | 92.0% (46/50) |
+| Judge failures | 0 |
+
+The judge used `gemini-flash-latest` according to `report_judge_eval.json`. These are LLM-judge estimates over a 10-question sample, not human-validated measures or a guarantee of production accuracy.
+
+The repository also contains agent-run artifacts and failed historical runs. Historical artifacts should not be treated as additional passing test coverage.
+
+## Screenshots
+
+No screenshots or demo images are currently checked into the repository. The verified UI areas are the public landing page, authentication pages, onboarding flow, dashboard, brand workspace, and assistant chat.
+
+## Limitations
+
+- A complete Supabase migration and seed file is not included.
+- Brand-document vector RAG is not implemented; uploaded documents are stored as application knowledge metadata rather than retrieved by the agent.
+- Channel integrations are represented in onboarding and connection tables; no generic social-platform analysis implementation is present.
+- External web research is not implemented.
+- MCP test code exists, but the agent's registered investigation tools are `get_schema`, `run_sql`, `retrieve_knowledge`, and `submit_report`.
+- The report judge has no human-label validation.
+- The 10-question evaluation sample is limited.
+- The runtime `run_sql` implementation verifies read-only behavior through database transactions and role grants. It does not verify exact tenant isolation until Supabase RLS policies and database grants are reviewed in the deployed project.
+- `agent/requirements.txt` is a broad environment export and may require explicit framework/provider package installation for a clean environment.
+- No deployment configuration or infrastructure-as-code is included.
+
+## Future Improvements
+
+- Add reproducible Supabase migrations, seed data, and RLS policy tests.
+- Add deterministic end-to-end tests and CI commands.
+- Add brand-document chunking and vector retrieval.
+- Add social-channel and marketplace integrations.
+- Add external research tools with source verification.
+- Improve cross-environment dependency manifests.
+- Add deployment manifests for the web application and agent process.
+- Expand evaluation beyond the 10-question judge dataset.
