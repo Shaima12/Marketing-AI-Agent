@@ -68,11 +68,6 @@ flowchart TD
     Plan --> Select[Select next step]
     Select --> Execute[Execute registered tools]
 
-    Execute --> SQL[Guarded read-only SQL tool]
-    SQL --> SupabaseData[Supabase connection metadata]
-    SQL --> ExternalDB[Approved PostgreSQL tables]
-
-    Execute --> Knowledge[Handbook knowledge tool]
     Execute --> Evidence[Evidence and agent state]
     Evidence --> Route{Continue, replan, report or abort}
 
